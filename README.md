@@ -20,7 +20,7 @@ Everything runs on a CPU-only laptop. No cloud APIs.
 |---|---|---|
 | 1 | OTRF catalog, safe download/extract, normalization, DuckDB | ✅ |
 | 2 | Sigma rules → alerts (own pySigma→DuckDB backend), correlation → incidents, Zeek network evidence | ✅ |
-| 3 | Hand-labeled ground truth for incidents | |
+| 3 | Hand-labeled ground truth for incidents (`tg label review`, [guide](labels/GUIDE.md)) | ⏳ |
 | 4 | Local LLM triage + evidence verifier + baseline metrics | |
 | 5 | Injection payload suite + defense ablation | |
 | 6 | Results report + write-up | |
@@ -37,6 +37,8 @@ uv run tg rules         # SigmaHQ Windows rules (sparse clone)
 uv run tg detect        # ~2,250 Sigma rules -> alerts table
 uv run tg correlate     # alerts -> incidents
 uv run tg net           # Zeek on pcaps -> net_events, ip->host map, network context per incident
+uv run tg label review  # label incidents by hand (ground truth), see labels/GUIDE.md
+uv run tg label stats
 uv run pytest
 ```
 
@@ -92,5 +94,9 @@ loaded because its file is missing upstream (404).
   workstation5 to workstation6, and remote WMI as `IWbemLevel1Login NTLMLogin → IWbemServices ExecMethod`.
   The IP→host map is learned from host logs and is direction-aware: on an inbound WFP event the
   local IP is the *destination*.
+- **Ground truth is human-labeled, without an LLM.** Using an LLM to write the answer key for an LLM
+  benchmark would be circular. `tg label review` shows the evidence and a simple rules-based
+  suggestion, and a person decides. Each label stores a fingerprint of the incident's events, so a
+  label goes stale (instead of silently moving) if correlation changes.
 - OTRF labels whole datasets with techniques, not single events, so per-incident ground truth is
   built by hand in week 3.

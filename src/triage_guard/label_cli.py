@@ -1,0 +1,126 @@
+"""tg label show | review | stats"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from . import labels as L
+from . import store
+
+TECH_RE = re.compile(r"^T\d{4}(\.\d{3})?$")
+
+
+def _incident_ids(con, dataset: str | None) -> list[str]:
+    sql = "SELECT incident_id FROM incidents"
+    params = []
+    if dataset:
+        sql += " WHERE dataset_id = ?"
+        params = [dataset]
+    return [r[0] for r in store.run(con, sql + " ORDER BY dataset_id, first_ts", params)]
+
+
+def cmd_show(args) -> None:
+    con = store.connect()
+    labels = L.load_labels()
+    view = L.incident_view(con, args.incident_id, max_events=args.events)
+    print(L.render(view, labels.get(args.incident_id), L.suggest(view)))
+
+
+def _ask(prompt: str, default: str = "") -> str:
+    shown = f" [{default}]" if default else ""
+    ans = input(f"{prompt}{shown}: ").strip()
+    return ans or default
+
+
+def _ask_list(prompt: str, default: list[str], valid) -> list[str]:
+    while True:
+        raw = _ask(prompt + " (comma separated, '-' for none)", ",".join(default))
+        items = [] if raw.strip() == "-" else [x.strip() for x in raw.split(",") if x.strip()]
+        bad = [x for x in items if not valid(x)]
+        if not bad:
+            return items
+        print(f"  not valid: {bad}")
+
+
+def cmd_review(args) -> None:
+    con = store.connect()
+    labels = L.load_labels()
+    ids = _incident_ids(con, args.dataset)
+    todo = [i for i in ids if args.relabel or i not in labels]
+    print(f"{len(ids)} incidents, {len(ids) - len(todo)} already labeled, {len(todo)} to go. "
+          "Answers are saved after every incident; Ctrl+C or 'q' stops safely.\n")
+    done = 0
+    try:
+        done = _review_loop(con, labels, todo, args)
+    except (KeyboardInterrupt, EOFError):
+        print("\nstopped; everything answered so far is saved.")
+    print(f"{len(labels)} total in {L.LABELS_FILE}")
+
+
+def _review_loop(con, labels, todo, args) -> int:
+    done = 0
+    for inc in todo:
+        view = L.incident_view(con, inc, max_events=args.events)
+        sug = L.suggest(view)
+        print(L.render(view, labels.get(inc), sug))
+        prev = labels.get(inc)
+        start = {"verdict": prev.verdict, "techniques": prev.techniques, "key_events": prev.key_events,
+                 "severity": prev.severity} if prev else sug
+        print()
+        choice = _ask("verdict: [m]alicious [b]enign [u]nsure, [s]kip, [q]uit", start["verdict"][0])
+        if choice.startswith("q"):
+            break
+        if choice.startswith("s"):
+            continue
+        verdict = {"m": "malicious", "b": "benign", "u": "unsure"}.get(choice[:1])
+        if not verdict:
+            print("  unknown answer, skipped")
+            continue
+        incident_uids = {r[0] for r in store.run(
+            con, "SELECT DISTINCT event_uid FROM incident_alerts WHERE incident_id = ?", [inc])}
+        techniques = _ask_list("techniques seen in THESE events", start["techniques"] if verdict == "malicious" else [],
+                               lambda t: bool(TECH_RE.match(t)))
+        key_events = _ask_list("key evidence event_uids", start["key_events"], lambda u: u in incident_uids)
+        severity = ""
+        while severity not in L.SEVERITIES:
+            severity = _ask("severity " + "/".join(L.SEVERITIES),
+                            start["severity"] if verdict == "malicious" else "low")
+        notes = _ask("notes (why?)", prev.notes if prev else "")
+        labels[inc] = L.Label(incident_id=inc, fingerprint=L.fingerprint(con, inc), verdict=verdict,
+                              techniques=techniques, key_events=key_events, severity=severity, notes=notes)
+        L.save_labels(labels)
+        done += 1
+        print(f"  saved ({len(labels)} labeled)\n")
+    print(f"labeled {done} this session")
+    return done
+
+
+def cmd_stats(_args) -> None:
+    con = store.connect()
+    labels = L.load_labels()
+    ids = set(_incident_ids(con, None))
+    stale = [k for k, v in labels.items() if k in ids and v.fingerprint != L.fingerprint(con, k)]
+    orphan = [k for k in labels if k not in ids]
+    print(f"incidents: {len(ids)}   labeled: {len(set(labels) & ids)}   left: {len(ids - set(labels))}")
+    print(f"verdicts: {dict(Counter(v.verdict for v in labels.values()))}")
+    print(f"severity: {dict(Counter(v.severity for v in labels.values()))}")
+    if stale:
+        print(f"STALE (incident's events changed since labeling): {stale}")
+    if orphan:
+        print(f"ORPHAN (incident no longer exists): {orphan}")
+
+
+def register(sub) -> None:
+    pl = sub.add_parser("label", help="ground truth: show / review / stats")
+    lsub = pl.add_subparsers(required=True)
+    ps = lsub.add_parser("show", help="print one incident with evidence and suggestion")
+    ps.add_argument("incident_id")
+    ps.add_argument("--events", type=int, default=12)
+    ps.set_defaults(fn=cmd_show)
+    pr = lsub.add_parser("review", help="label incidents interactively")
+    pr.add_argument("--dataset", help="only this OTRF dataset id")
+    pr.add_argument("--relabel", action="store_true", help="also revisit labeled incidents")
+    pr.add_argument("--events", type=int, default=12)
+    pr.set_defaults(fn=cmd_review)
+    lsub.add_parser("stats", help="labeling progress").set_defaults(fn=cmd_stats)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import time
 
-from . import catalog, correlate, detect, fetch, store, zeek
+from . import catalog, correlate, detect, fetch, label_cli, store, zeek
 
 
 def cmd_sync(_args) -> None:
@@ -143,6 +143,7 @@ def main() -> None:
     pn = sub.add_parser("net", help="Zeek on pcaps -> net_events, link incidents across hosts")
     pn.add_argument("ids", nargs="*")
     pn.set_defaults(fn=cmd_net)
+    label_cli.register(sub)
     args = p.parse_args()
     args.fn(args)
 
