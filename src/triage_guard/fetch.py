@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import tarfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -28,6 +29,13 @@ def download(url: str, dest: Path, retries: int = 3) -> Path:
                     out.write(chunk)
             tmp.rename(dest)
             return dest
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:  # 404 etc.: the file isn't there, retrying won't help
+                raise
+            if attempt == retries:
+                raise
+            print(f"  download failed ({exc}); retry {attempt}/{retries - 1}")
+            time.sleep(2 * attempt)
         except OSError as exc:  # slow / flaky network: retry with backoff
             if attempt == retries:
                 raise
@@ -69,20 +77,35 @@ def safe_extract(archive: Path, dest: Path) -> list[Path]:
     return out
 
 
+RAW_SUFFIXES = {"host": (".json",), "network": (".pcap", ".pcapng", ".cap")}
+
+
 def fetch_dataset(meta: DatasetMeta, include_network: bool = True) -> dict[str, list[Path]]:
-    """Download + extract one dataset. Returns {"host": [...json files], "network": [...pcaps]}."""
-    result: dict[str, list[Path]] = {"host": [], "network": []}
+    """Download + extract one dataset.
+
+    Returns {"host": [...json files], "network": [...pcaps], "warnings": [...]}. A failed network
+    download is only a warning: host logs are the core data and must still load. A failed host
+    download raises.
+    """
+    result: dict[str, list] = {"host": [], "network": [], "warnings": []}
     kinds = [("host", meta.host_links)]
     if include_network:
         kinds.append(("network", meta.network_links))
     for kind, links in kinds:
         for url in links:
-            if not url.endswith((".zip", ".tar.gz")):
+            name = Path(url).name
+            try:
+                archive = download(url, paths.RAW / meta.id / "archives" / kind / name)
+            except Exception as exc:
+                if kind == "host":
+                    raise
+                result["warnings"].append(f"network file {name}: {type(exc).__name__}: {exc}")
                 continue
-            archive = download(url, paths.RAW / meta.id / "archives" / kind / Path(url).name)
-            files = safe_extract(archive, paths.RAW / meta.id / kind)
-            if kind == "host":
-                result[kind] += [f for f in files if f.suffix == ".json"]
+            if name.endswith((".zip", ".tar.gz")):
+                files = safe_extract(archive, paths.RAW / meta.id / kind)
+            elif name.endswith(RAW_SUFFIXES[kind]):  # some OTRF links point at a bare .json / .cap
+                files = [archive]
             else:
-                result[kind] += [f for f in files if f.suffix in (".pcap", ".pcapng", ".cap")]
+                continue
+            result[kind] += [f for f in files if f.suffix in RAW_SUFFIXES[kind]]
     return result

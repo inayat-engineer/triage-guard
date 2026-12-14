@@ -42,6 +42,8 @@ def cmd_ingest(args) -> None:
             print(f"  ! failed: {type(exc).__name__}: {exc}")
             failed.append(ds_id)
             continue
+        for w in files["warnings"]:
+            print(f"  warning: {w}")
         if not files["host"]:
             print("  no host JSON files found, skipped")
             continue

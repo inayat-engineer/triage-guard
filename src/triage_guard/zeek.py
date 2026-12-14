@@ -47,13 +47,23 @@ def run_zeek(pcap: Path, out_dir: Path) -> Path:
     if done.exists():
         return out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
+    proc = subprocess.run(
         # -C: ignore bad checksums (common in lab captures); -r: read pcap
         [zeek_binary(), "-C", "-r", str(pcap.resolve()), "LogAscii::use_json=T"],
-        cwd=out_dir, check=True, capture_output=True, timeout=600,
+        cwd=out_dir, capture_output=True, text=True, timeout=600,
     )
+    if proc.returncode != 0:
+        if "truncated dump file" not in proc.stderr:
+            raise ZeekError(proc.stderr.strip()[-300:])
+        # Some OTRF pcaps are cut off mid-packet upstream. Zeek has already logged everything
+        # before the cut, so keep it and say so.
+        print(f"  warning: {pcap.name} is truncated; using the logs Zeek wrote before the cut")
     done.touch()
     return out_dir
+
+
+class ZeekError(RuntimeError):
+    pass
 
 
 def _ts(v) -> str | None:
@@ -108,7 +118,11 @@ def ingest_pcaps(con, dataset_ids: list[str] | None = None) -> int:
         run(con, "DELETE FROM net_events WHERE dataset_id = ?", [ds_id])
         for pcap in pcaps:
             log_dir = paths.DATA / "zeek" / ds_id / pcap.stem
-            run_zeek(pcap, log_dir)
+            try:
+                run_zeek(pcap, log_dir)
+            except (ZeekError, subprocess.TimeoutExpired) as exc:
+                print(f"  warning: Zeek failed on {pcap.name}, skipped: {exc}")
+                continue
             rows = parse_logs(ds_id, sensor_from_filename(pcap), log_dir)
             if rows:
                 jsonl = log_dir / "net_events.jsonl"

@@ -13,7 +13,7 @@ from sigma.rule import SigmaRule
 
 from . import paths
 from .store import run
-from .sigma_backend import DuckDBBackend, logsource_filter
+from .sigma_backend import DuckDBBackend, logsource_filter, rule_sql
 
 SIGMA_URL = "https://github.com/SigmaHQ/sigma.git"
 SIGMA_REPO = paths.DATA / "sigma"
@@ -40,7 +40,12 @@ class CompiledRule:
     level: str
     tags: list[str]
     path: str
+    logsource: str
     where: str
+    raw_fields: list[str]
+
+    def select(self, columns: str) -> str:
+        return rule_sql(columns, self.logsource, self.where, self.raw_fields)
 
 
 def compile_rules(rules_dir: Path = SIGMA_RULES) -> tuple[list[CompiledRule], Counter]:
@@ -65,6 +70,7 @@ def compile_rules(rules_dir: Path = SIGMA_RULES) -> tuple[list[CompiledRule], Co
             if ls is None:
                 skipped["logsource_not_collected"] += 1
                 continue
+            backend.raw_fields = set()
             try:
                 queries = backend.convert_rule(rule)
             except Exception:
@@ -78,7 +84,9 @@ def compile_rules(rules_dir: Path = SIGMA_RULES) -> tuple[list[CompiledRule], Co
                     level=(rule.level.name.lower() if rule.level else "medium"),
                     tags=[f"{t.namespace}.{t.name}" for t in rule.tags],
                     path=str(path.relative_to(rules_dir)),
-                    where=f"({ls}) AND ({where})",
+                    logsource=ls,
+                    where=where,
+                    raw_fields=sorted(backend.raw_fields),
                 )
             )
     return compiled, skipped
@@ -87,7 +95,7 @@ def compile_rules(rules_dir: Path = SIGMA_RULES) -> tuple[list[CompiledRule], Co
 def run_rules(con, rules: list[CompiledRule]) -> tuple[int, Counter]:
     """(Re)build the alerts table. One row per (rule, event) match."""
     run(con, "DROP TABLE IF EXISTS alerts")
-    run(con, 
+    run(con,
         """CREATE TABLE alerts (
             alert_id VARCHAR, rule_id VARCHAR, rule_title VARCHAR, level VARCHAR, level_score INTEGER,
             techniques VARCHAR[], tactics VARCHAR[], rule_path VARCHAR,
@@ -101,14 +109,13 @@ def run_rules(con, rules: list[CompiledRule]) -> tuple[int, Counter]:
             if t.startswith("attack.") and not re.match(r"attack\.[tsgc]\d", t)  # skip technique/software/group ids
         ]
         try:
-            run(con, 
-                f"""INSERT INTO alerts
-                    SELECT ? || ':' || event_uid, ?, ?, ?, ?, ?, ?, ?,
-                           event_uid, dataset_id, host, "user", ts
-                    FROM events WHERE {r.where}""",
+            run(con,
+                "INSERT INTO alerts " + r.select(
+                    "? || ':' || event_uid, ?, ?, ?, ?, ?, ?, ?, event_uid, dataset_id, host, \"user\", ts"),
                 [r.id, r.id, r.title, r.level, LEVEL_SCORE.get(r.level, 3), techniques, tactics, r.path],
             )
         except Exception as exc:  # a rule the SQL engine rejects (e.g. bad regex): count, don't crash
             errors[type(exc).__name__] += 1
+            print(f"  rule failed: {r.path}: {type(exc).__name__}: {str(exc).splitlines()[0][:160]}")
     n = run(con, "SELECT count(*) FROM alerts")[0][0]
     return n, errors

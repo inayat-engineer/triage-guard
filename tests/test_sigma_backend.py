@@ -4,7 +4,7 @@ import duckdb
 import pytest
 from sigma.collection import SigmaCollection
 
-from triage_guard.sigma_backend import DuckDBBackend, logsource_filter
+from triage_guard.sigma_backend import DuckDBBackend, logsource_filter, rule_sql
 from triage_guard.store import connect, run
 
 RULE_TEMPLATE = """
@@ -37,9 +37,10 @@ def con(tmp_path):
 
 def matches(con, detection: str) -> list[str]:
     rule = SigmaCollection.from_yaml(RULE_TEMPLATE.format(detection=detection)).rules[0]
-    where = " OR ".join(f"({q})" for q in DuckDBBackend().convert_rule(rule))
-    ls = logsource_filter(rule)
-    return [r[0] for r in run(con, f"SELECT event_uid FROM events WHERE ({ls}) AND ({where}) ORDER BY 1")]
+    backend = DuckDBBackend()
+    where = " OR ".join(f"({q})" for q in backend.convert_rule(rule))
+    sql = rule_sql("event_uid", logsource_filter(rule), where, backend.raw_fields)
+    return [r[0] for r in run(con, sql + " ORDER BY 1")]
 
 
 def test_endswith_is_case_insensitive(con):

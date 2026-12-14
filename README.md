@@ -48,7 +48,21 @@ curl -fsSL https://download.opensuse.org/repositories/security:zeek/xUbuntu_24.0
 sudo apt update && sudo apt install --no-install-recommends zeek-lts
 ```
 
-## Scenarios
+## Current numbers (all 99 OTRF Windows datasets)
+
+| | |
+|---|---|
+| Events | 759,272 |
+| Sigma rules run | 2,254 (0 errors) |
+| Alerts | 5,914 |
+| Incidents | 150 (11 critical, 91 high, 44 medium, 4 low) |
+| Datasets with ≥1 incident | 89 / 99 |
+| Incidents with network context | 44 (19 cross-host links) |
+
+Load everything with `uv run tg ingest --all-windows`. One dataset (SDWIN-230718150800) can't be
+loaded because its file is missing upstream (404).
+
+## Core scenarios
 
 | OTRF id | Technique | What happens |
 |---|---|---|
@@ -68,6 +82,11 @@ sudo apt update && sudo apt install --no-install-recommends zeek-lts
   `sel and not filter` silently drop events that lack the filter field (tested).
 - **Timestamps:** some OTRF Security events only have `TimeCreated`, a local 12-hour clock with no
   AM/PM. The offset is learned per dataset from events that carry both `UtcTime` and `TimeCreated`.
+- **Raw JSON fields are extracted once per row** (subquery), not once per condition. Inlining
+  `json_extract_string` made rules with hundreds of values (e.g. malicious PowerShell cmdlets)
+  exhaust 18.6 GB and fail silently: 99 true alerts were missing until this was fixed.
+- **Bad upstream files don't stop the pipeline:** 6 OTRF pcaps are truncated (Zeek logs up to the
+  cut are kept), a missing pcap only skips the pcap, and 404s aren't retried.
 - **Network evidence (Zeek):** lateral movement is visible on the wire even when the source host
   raised no alert. PsExec shows up as `svcctl CreateServiceA → StartServiceA → DeleteService` from
   workstation5 to workstation6, and remote WMI as `IWbemLevel1Login NTLMLogin → IWbemServices ExecMethod`.

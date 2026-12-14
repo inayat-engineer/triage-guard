@@ -88,6 +88,21 @@ def logsource_filter(rule: SigmaRule) -> str | None:
     return None
 
 
+def raw_column(field_name: str) -> str:
+    return '"raw__' + field_name + '"'
+
+
+def raw_extract(field_name: str) -> str:
+    return f"json_extract_string(raw, {sql_quote('$.' + chr(34) + field_name + chr(34))}) AS {raw_column(field_name)}"
+
+
+def rule_sql(select: str, logsource: str, where: str, raw_fields) -> str:
+    """SELECT <select> for events matching the rule. Raw JSON fields are extracted once per row,
+    and only for events that pass the cheap logsource filter."""
+    extra = "".join(", " + raw_extract(f) for f in sorted(raw_fields))
+    return f"SELECT {select} FROM (SELECT *{extra} FROM events WHERE {logsource}) AS ev WHERE {where}"
+
+
 def sql_quote(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
@@ -137,12 +152,20 @@ class DuckDBBackend(TextQueryBackend):
     unbound_value_str_expression: ClassVar[str] = "coalesce(raw ILIKE {value} ESCAPE '\\', false)"
     unbound_value_num_expression: ClassVar[str] = "raw ILIKE '%' || {value} || '%'"
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.raw_fields: set[str] = set()  # fields this rule reads from raw JSON (reset per rule)
+
     def escape_and_quote_field(self, field_name: str) -> str:
         if field_name in FIELD_MAP:
             return FIELD_MAP[field_name]
         if not re.fullmatch(r"[A-Za-z0-9_.\-]+", field_name):
             raise ValueError(f"unsupported field name {field_name!r}")
-        return f"json_extract_string(raw, {sql_quote('$.' + chr(34) + field_name + chr(34))})"
+        # Not inlined as json_extract_string(raw, ...): a rule with hundreds of values on one field
+        # would parse the same (large) JSON hundreds of times per row and exhaust memory. The field
+        # is extracted once per row in a subquery instead (see rule_sql).
+        self.raw_fields.add(field_name)
+        return raw_column(field_name)
 
     def convert_value_str(self, s: SigmaString, state: ConversionState) -> str:
         converted = s.convert(
