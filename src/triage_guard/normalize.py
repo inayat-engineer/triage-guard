@@ -10,7 +10,8 @@ cite these ids as evidence, and the verifier checks each citation against this t
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any
 
 SCHEMA: dict[str, str] = {
@@ -109,6 +110,11 @@ def _account(raw: dict, user_key: str, domain_key: str) -> str | None:
     return f"{domain}\\{user}" if domain else user
 
 
+def _short_host(name: str | None) -> str | None:
+    """'WORKSTATION5.theshire.local' and 'workstation5' are the same machine."""
+    return name.split(".", 1)[0].lower() if name else None
+
+
 def parse_ts(raw: dict) -> str | None:
     """Prefer Sysmon's UtcTime (when it happened), fall back to @timestamp (when collected)."""
     utc = _clean(raw.get("UtcTime"))
@@ -124,6 +130,37 @@ def parse_ts(raw: dict) -> str | None:
     return None
 
 
+def _parse_plain(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(ts, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def timecreated_offset(raws: list[dict]) -> timedelta | None:
+    """Some OTRF events only carry `TimeCreated`, which is local time on a 12-hour clock
+    *without* AM/PM (e.g. UtcTime 23:50:09 <-> TimeCreated 07:50:09). Learn the offset per
+    dataset from events that have both fields, rounded to whole hours. None if no pair exists.
+    """
+    hours = []
+    for raw in raws:
+        utc, local = _parse_plain(raw.get("UtcTime")), _parse_plain(raw.get("TimeCreated"))
+        if utc and local:
+            hours.append(round((utc - local).total_seconds() / 3600))
+    return timedelta(hours=median(hours)) if hours else None
+
+
+def fix_timecreated(value: str | None, offset: timedelta | None) -> str | None:
+    local = _parse_plain(value)
+    if local is None or offset is None:
+        return None
+    return (local + offset).isoformat()
+
+
 def normalize(raw: dict, dataset_id: str, line_no: int) -> dict[str, Any]:
     channel = (_clean(raw.get("Channel")) or "").lower()
     try:
@@ -135,7 +172,7 @@ def normalize(raw: dict, dataset_id: str, line_no: int) -> dict[str, Any]:
         "event_uid": f"{dataset_id}:{line_no}",
         "dataset_id": dataset_id,
         "ts": parse_ts(raw),
-        "host": (_first(raw, "Hostname", "Computer") or "").lower() or None,
+        "host": _short_host(_first(raw, "Hostname", "Computer")),
         "channel": channel or None,
         "event_id": event_id,
         "event_type": EVENT_TYPES.get((channel, event_id), "other") if event_id else "other",

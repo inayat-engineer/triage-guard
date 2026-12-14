@@ -1,10 +1,11 @@
-"""Command line: tg sync | list | ingest | stats"""
+"""Command line: tg sync | list | ingest | stats | rules | detect"""
 
 from __future__ import annotations
 
 import argparse
+import time
 
-from . import catalog, fetch, store
+from . import catalog, correlate, detect, fetch, store
 
 
 def cmd_sync(_args) -> None:
@@ -35,9 +36,10 @@ def cmd_ingest(args) -> None:
         if not files["host"]:
             print("  no host JSON files found, skipped")
             continue
-        jsonl, ok, bad = store.normalize_files(ds_id, files["host"])
+        jsonl, ok, bad, no_ts = store.normalize_files(ds_id, files["host"])
         n = store.load_dataset(con, meta, jsonl)
-        print(f"  {n} events loaded ({bad} unparseable lines), {len(files['network'])} pcap(s)")
+        print(f"  {n} events loaded ({bad} unparseable, {no_ts} without timestamp), "
+              f"{len(files['network'])} pcap(s)")
     con.close()
 
 
@@ -55,6 +57,42 @@ def cmd_stats(_args) -> None:
     con.close()
 
 
+def cmd_rules(_args) -> None:
+    detect.sync_rules()
+    print(f"Sigma rules ready: {sum(1 for _ in detect.SIGMA_RULES.rglob('*.yml'))} Windows rule files")
+
+
+def cmd_detect(_args) -> None:
+    t0 = time.time()
+    rules, skipped = detect.compile_rules()
+    print(f"compiled {len(rules)} rules in {time.time() - t0:.1f}s; skipped: {dict(skipped)}")
+    con = store.connect()
+    t0 = time.time()
+    n, errors = detect.run_rules(con, rules)
+    print(f"{n} alerts in {time.time() - t0:.1f}s; rule SQL errors: {dict(errors) or 'none'}")
+    print(con.sql(
+        "SELECT dataset_id, count(*) AS alerts, count(DISTINCT rule_id) AS rules, "
+        "count(DISTINCT event_uid) AS events, max(level_score) AS max_level "
+        "FROM alerts GROUP BY ALL ORDER BY dataset_id"
+    ))
+    con.sql(
+        "SELECT level, rule_title, count(*) AS n, list(DISTINCT dataset_id) AS datasets "
+        "FROM alerts GROUP BY level, level_score, rule_title ORDER BY level_score DESC, n DESC LIMIT 40"
+    ).show(max_width=200, max_rows=40)
+    con.close()
+
+
+def cmd_correlate(args) -> None:
+    con = store.connect()
+    n = correlate.build_incidents(con, gap_minutes=args.gap)
+    print(f"{n} incidents (gap {args.gap} min, level >= low)")
+    con.sql(
+        "SELECT incident_id, max_level, alert_count, rule_count, event_count, users, rule_techniques "
+        "FROM incidents ORDER BY dataset_id, first_ts"
+    ).show(max_width=220)
+    con.close()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="tg", description="triage-guard: AI SOC triage under attack")
     sub = p.add_subparsers(required=True)
@@ -67,6 +105,11 @@ def main() -> None:
     pi.add_argument("--no-network", action="store_true", help="skip pcap downloads")
     pi.set_defaults(fn=cmd_ingest)
     sub.add_parser("stats", help="summary of loaded events").set_defaults(fn=cmd_stats)
+    sub.add_parser("rules", help="download SigmaHQ Windows rules").set_defaults(fn=cmd_rules)
+    sub.add_parser("detect", help="run Sigma rules over events -> alerts").set_defaults(fn=cmd_detect)
+    pc = sub.add_parser("correlate", help="group alerts into incidents")
+    pc.add_argument("--gap", type=int, default=correlate.GAP_MINUTES, help="max minutes between alerts")
+    pc.set_defaults(fn=cmd_correlate)
     args = p.parse_args()
     args.fn(args)
 

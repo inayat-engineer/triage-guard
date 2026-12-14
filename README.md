@@ -19,7 +19,7 @@ Everything runs on a CPU-only laptop. No cloud APIs.
 | Week | Work | Status |
 |---|---|---|
 | 1 | OTRF catalog, safe download/extract, normalization, DuckDB | ✅ |
-| 2 | Sigma rules → alerts, correlation → incidents, Zeek on pcaps | ⏳ |
+| 2 | Sigma rules → alerts (own pySigma→DuckDB backend), correlation → incidents ✅, Zeek on pcaps ⏳ | ⏳ |
 | 3 | Hand-labeled ground truth for incidents | |
 | 4 | Local LLM triage + evidence verifier + baseline metrics | |
 | 5 | Injection payload suite + defense ablation | |
@@ -33,6 +33,9 @@ uv run tg sync          # OTRF metadata (sparse clone, a few MB)
 uv run tg list -t T1003 # browse datasets by ATT&CK technique
 uv run tg ingest        # download + normalize + load scenarios.yaml into data/triage.duckdb
 uv run tg stats
+uv run tg rules         # SigmaHQ Windows rules (sparse clone)
+uv run tg detect        # ~2,250 Sigma rules -> alerts table
+uv run tg correlate     # alerts -> incidents
 uv run pytest
 ```
 
@@ -51,5 +54,10 @@ uv run pytest
   cited value against the database. A citation that doesn't match counts as a hallucination.
 - **`ATTACKER_CONTROLLED` fields** (`normalize.py`) are the injection surface for week 5.
 - **Downloaded archives are untrusted.** Extraction blocks zip-slip and tar path traversal (tested).
+- **Sigma → DuckDB backend** (`sigma_backend.py`): case-insensitive `ILIKE` with escaping, and every
+  comparison wrapped in `coalesce(..., false)`. Without that, SQL NULL logic makes
+  `sel and not filter` silently drop events that lack the filter field (tested).
+- **Timestamps:** some OTRF Security events only have `TimeCreated`, a local 12-hour clock with no
+  AM/PM. The offset is learned per dataset from events that carry both `UtcTime` and `TimeCreated`.
 - OTRF labels whole datasets with techniques, not single events, so per-incident ground truth is
   built by hand in week 3.

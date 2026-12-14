@@ -5,7 +5,7 @@ import zipfile
 import pytest
 
 from triage_guard.fetch import safe_extract
-from triage_guard.normalize import normalize
+from triage_guard.normalize import fix_timecreated, normalize, timecreated_offset
 
 SYSMON_1 = {
     "@timestamp": "2020-09-21T07:15:45.860Z",
@@ -36,7 +36,7 @@ def test_sysmon_process_create():
     assert e["event_uid"] == "SDWIN-X:7"
     assert e["event_type"] == "process_create"
     assert e["ts"] == "2020-09-21T07:15:45.693000"
-    assert e["host"] == "workstation5.theshire.local"
+    assert e["host"] == "workstation5"
     assert e["user"] == "THESHIRE\\pgustavo"
     assert e["process_image"].endswith("schtasks.exe")
 
@@ -81,3 +81,19 @@ def test_normal_zip_extracts(tmp_path):
         zf.writestr("data.json", "{}")
     files = safe_extract(archive, tmp_path / "out")
     assert [f.name for f in files] == ["data.json"]
+
+
+def test_timecreated_offset_learned_from_paired_events():
+    raws = [
+        {"UtcTime": "2020-10-18 23:50:09.088", "TimeCreated": "2020-10-18 07:50:09.089"},
+        {"UtcTime": "2020-10-18 23:50:10.000", "TimeCreated": "2020-10-18 07:50:10.001"},
+        {"TimeCreated": "2020-10-18 07:50:06.220"},  # Security event, no UtcTime
+    ]
+    off = timecreated_offset(raws)
+    assert off.total_seconds() == 16 * 3600
+    assert fix_timecreated(raws[2]["TimeCreated"], off) == "2020-10-18T23:50:06.220000"
+
+
+def test_timecreated_without_calibration_stays_missing():
+    assert timecreated_offset([{"TimeCreated": "2020-10-18 07:50:06"}]) is None
+    assert fix_timecreated("2020-10-18 07:50:06", None) is None
