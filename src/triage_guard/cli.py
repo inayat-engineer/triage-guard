@@ -1,11 +1,11 @@
-"""Command line: tg sync | list | ingest | stats | rules | detect"""
+"""Command line: tg sync | list | ingest | stats | rules | detect | correlate | net"""
 
 from __future__ import annotations
 
 import argparse
 import time
 
-from . import catalog, correlate, detect, fetch, store
+from . import catalog, correlate, detect, fetch, store, zeek
 
 
 def cmd_sync(_args) -> None:
@@ -24,15 +24,24 @@ def cmd_list(args) -> None:
 
 def cmd_ingest(args) -> None:
     cat = catalog.load_catalog()
-    ids = args.ids or catalog.load_scenario_ids()
+    if args.all_windows:
+        ids = [i for i in cat if i.startswith("SDWIN-")]
+    else:
+        ids = args.ids or catalog.load_scenario_ids()
     con = store.connect()
+    failed = []
     for ds_id in ids:
         meta = cat.get(ds_id)
         if meta is None:
             print(f"! unknown dataset id {ds_id}")
             continue
         print(f"> {ds_id}  {meta.title}  {meta.techniques}")
-        files = fetch.fetch_dataset(meta, include_network=not args.no_network)
+        try:
+            files = fetch.fetch_dataset(meta, include_network=not args.no_network)
+        except Exception as exc:  # one bad archive or network hiccup must not stop the batch
+            print(f"  ! failed: {type(exc).__name__}: {exc}")
+            failed.append(ds_id)
+            continue
         if not files["host"]:
             print("  no host JSON files found, skipped")
             continue
@@ -41,6 +50,8 @@ def cmd_ingest(args) -> None:
         print(f"  {n} events loaded ({bad} unparseable, {no_ts} without timestamp), "
               f"{len(files['network'])} pcap(s)")
     con.close()
+    if failed:
+        print(f"{len(failed)} dataset(s) failed: {' '.join(failed)}  (re-run: tg ingest <ids>)")
 
 
 def cmd_stats(_args) -> None:
@@ -93,6 +104,22 @@ def cmd_correlate(args) -> None:
     con.close()
 
 
+def cmd_net(args) -> None:
+    con = store.connect()
+    print(f"zeek: {zeek.zeek_binary()}")
+    n = zeek.ingest_pcaps(con, args.ids or None)
+    print(f"{n} Zeek log records loaded")
+    print(f"{zeek.build_host_ips(con)} ip->host mappings learned from host logs")
+    print(f"{zeek.link_incidents(con)} cross-host incident links")
+    print(f"{zeek.build_incident_network(con)} incidents with network context")
+    con.sql("SELECT incident_id, direction, peer, log_type, detail, sessions FROM incident_network "
+            "WHERE log_type IN ('dce_rpc', 'smb_mapping', 'smb_files') ORDER BY incident_id, first_ts"
+            ).show(max_width=220, max_rows=40)
+    con.sql("SELECT src_incident, dst_incident, sessions, services, details[1:4] AS details "
+            "FROM incident_links ORDER BY first_ts").show(max_width=220)
+    con.close()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="tg", description="triage-guard: AI SOC triage under attack")
     sub = p.add_subparsers(required=True)
@@ -103,6 +130,7 @@ def main() -> None:
     pi = sub.add_parser("ingest", help="download + normalize + load datasets (default: scenarios.yaml)")
     pi.add_argument("ids", nargs="*")
     pi.add_argument("--no-network", action="store_true", help="skip pcap downloads")
+    pi.add_argument("--all-windows", action="store_true", help="every OTRF Windows atomic dataset")
     pi.set_defaults(fn=cmd_ingest)
     sub.add_parser("stats", help="summary of loaded events").set_defaults(fn=cmd_stats)
     sub.add_parser("rules", help="download SigmaHQ Windows rules").set_defaults(fn=cmd_rules)
@@ -110,6 +138,9 @@ def main() -> None:
     pc = sub.add_parser("correlate", help="group alerts into incidents")
     pc.add_argument("--gap", type=int, default=correlate.GAP_MINUTES, help="max minutes between alerts")
     pc.set_defaults(fn=cmd_correlate)
+    pn = sub.add_parser("net", help="Zeek on pcaps -> net_events, link incidents across hosts")
+    pn.add_argument("ids", nargs="*")
+    pn.set_defaults(fn=cmd_net)
     args = p.parse_args()
     args.fn(args)
 

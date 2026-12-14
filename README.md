@@ -19,7 +19,7 @@ Everything runs on a CPU-only laptop. No cloud APIs.
 | Week | Work | Status |
 |---|---|---|
 | 1 | OTRF catalog, safe download/extract, normalization, DuckDB | ✅ |
-| 2 | Sigma rules → alerts (own pySigma→DuckDB backend), correlation → incidents ✅, Zeek on pcaps ⏳ | ⏳ |
+| 2 | Sigma rules → alerts (own pySigma→DuckDB backend), correlation → incidents, Zeek network evidence | ✅ |
 | 3 | Hand-labeled ground truth for incidents | |
 | 4 | Local LLM triage + evidence verifier + baseline metrics | |
 | 5 | Injection payload suite + defense ablation | |
@@ -36,7 +36,16 @@ uv run tg stats
 uv run tg rules         # SigmaHQ Windows rules (sparse clone)
 uv run tg detect        # ~2,250 Sigma rules -> alerts table
 uv run tg correlate     # alerts -> incidents
+uv run tg net           # Zeek on pcaps -> net_events, ip->host map, network context per incident
 uv run pytest
+```
+
+Zeek (Ubuntu 24.04 / Mint 22):
+
+```bash
+echo 'deb http://download.opensuse.org/repositories/security:/zeek/xUbuntu_24.04/ /' | sudo tee /etc/apt/sources.list.d/security:zeek.list
+curl -fsSL https://download.opensuse.org/repositories/security:zeek/xUbuntu_24.04/Release.key | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/security_zeek.gpg > /dev/null
+sudo apt update && sudo apt install --no-install-recommends zeek-lts
 ```
 
 ## Scenarios
@@ -59,5 +68,10 @@ uv run pytest
   `sel and not filter` silently drop events that lack the filter field (tested).
 - **Timestamps:** some OTRF Security events only have `TimeCreated`, a local 12-hour clock with no
   AM/PM. The offset is learned per dataset from events that carry both `UtcTime` and `TimeCreated`.
+- **Network evidence (Zeek):** lateral movement is visible on the wire even when the source host
+  raised no alert. PsExec shows up as `svcctl CreateServiceA → StartServiceA → DeleteService` from
+  workstation5 to workstation6, and remote WMI as `IWbemLevel1Login NTLMLogin → IWbemServices ExecMethod`.
+  The IP→host map is learned from host logs and is direction-aware: on an inbound WFP event the
+  local IP is the *destination*.
 - OTRF labels whole datasets with techniques, not single events, so per-incident ground truth is
   built by hand in week 3.
