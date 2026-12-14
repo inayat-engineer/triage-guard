@@ -1,0 +1,7 @@
+# The attack scenarios this project evaluates.
+# Each id is an OTRF Security-Datasets metadata id (datasets/atomic/_metadata/<id>.yaml).
+scenarios:
+  - id: SDWIN-201018195009   # LSASS memory dump via comsvcs.dll      T1003.001 credential access
+  - id: SDWIN-190319024742   # Empire scheduled task (userland)       T1053.005 persistence
+  - id: SDWIN-190518210652   # Empire Invoke-PsExec                   T1021     lateral movement (+pcap)
+  - id: SDWIN-200921001437   # Empire Invoke-WMI                      T1047     lateral movement (+pcap)
