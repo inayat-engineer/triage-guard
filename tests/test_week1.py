@@ -5,7 +5,7 @@ import zipfile
 import pytest
 
 from triage_guard.fetch import safe_extract
-from triage_guard.normalize import fix_timecreated, normalize, timecreated_offset
+from triage_guard.normalize import calibrate_offsets, fallback_ts, normalize
 
 SYSMON_1 = {
     "@timestamp": "2020-09-21T07:15:45.860Z",
@@ -47,7 +47,8 @@ def test_security_4688_lowercase_channel_and_dash_values():
     assert e["event_id"] == 4688
     assert e["user"] == "THESHIRE\\pgustavo"
     assert e["target_user"] is None  # "-" means empty
-    assert e["ts"] == "2020-09-21T07:15:46.933000"
+    assert e["ts"] is None  # no UtcTime: filled per dataset after calibration
+    assert fallback_ts(SECURITY_4688, {"@timestamp": None, "TimeCreated": None}) == "2020-09-21T07:15:46.933000"
 
 
 def test_unknown_event_is_kept_as_other():
@@ -89,11 +90,32 @@ def test_timecreated_offset_learned_from_paired_events():
         {"UtcTime": "2020-10-18 23:50:10.000", "TimeCreated": "2020-10-18 07:50:10.001"},
         {"TimeCreated": "2020-10-18 07:50:06.220"},  # Security event, no UtcTime
     ]
-    off = timecreated_offset(raws)
-    assert off.total_seconds() == 16 * 3600
-    assert fix_timecreated(raws[2]["TimeCreated"], off) == "2020-10-18T23:50:06.220000"
+    off = calibrate_offsets(raws)
+    assert off["TimeCreated"].total_seconds() == 16 * 3600
+    assert fallback_ts(raws[2], off) == "2020-10-18T23:50:06.220000"
+
+
+def test_fake_utc_timestamp_is_corrected():
+    # @timestamp says 11:28Z but it is really 23:28 local (UTC-4) on a 12-hour clock.
+    raws = [
+        {"UtcTime": "2020-10-22 03:28:09.370", "@timestamp": "2020-10-21T11:28:09.371Z"},
+        {"@timestamp": "2020-10-21T11:28:11.220Z"},  # Security 4688, no UtcTime
+    ]
+    off = calibrate_offsets(raws)
+    assert off["@timestamp"].total_seconds() == 16 * 3600
+    assert fallback_ts(raws[1], off) == "2020-10-22T03:28:11.220000"
+
+
+def test_correct_timestamp_gets_zero_offset():
+    raws = [
+        {"UtcTime": "2020-09-21 07:15:45.693", "@timestamp": "2020-09-21T07:15:45.860Z"},
+        {"@timestamp": "2020-09-21T07:15:46.933Z"},
+    ]
+    off = calibrate_offsets(raws)
+    assert off["@timestamp"].total_seconds() == 0
+    assert fallback_ts(raws[1], off) == "2020-09-21T07:15:46.933000"
 
 
 def test_timecreated_without_calibration_stays_missing():
-    assert timecreated_offset([{"TimeCreated": "2020-10-18 07:50:06"}]) is None
-    assert fix_timecreated("2020-10-18 07:50:06", None) is None
+    raws = [{"TimeCreated": "2020-10-18 07:50:06"}]
+    assert fallback_ts(raws[0], calibrate_offsets(raws)) is None

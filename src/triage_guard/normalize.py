@@ -116,49 +116,64 @@ def _short_host(name: str | None) -> str | None:
 
 
 def parse_ts(raw: dict) -> str | None:
-    """Prefer Sysmon's UtcTime (when it happened), fall back to @timestamp (when collected)."""
-    utc = _clean(raw.get("UtcTime"))
-    if utc:
-        try:
-            return datetime.strptime(utc, "%Y-%m-%d %H:%M:%S.%f").isoformat()
-        except ValueError:
-            pass
-    at = _clean(raw.get("@timestamp"))
-    if at:
-        dt = datetime.fromisoformat(at.replace("Z", "+00:00"))
-        return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
-    return None
+    """Sysmon's UtcTime: when it happened, in UTC. Other events get fallback_ts() later, once the
+    dataset's offsets are known."""
+    utc = _parse_plain_utc(_clean(raw.get("UtcTime")))
+    return utc.isoformat() if utc else None
 
 
-def _parse_plain(ts: str | None) -> datetime | None:
+FALLBACK_TIME_FIELDS = ("@timestamp", "TimeCreated")
+
+
+def _parse_any(ts: str | None) -> datetime | None:
+    """Parse OTRF time strings, ignoring any 'Z': in some datasets it is not really UTC."""
     if not ts:
         return None
+    s = str(ts).strip().rstrip("Z").replace("T", " ")
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
         try:
-            return datetime.strptime(ts, fmt)
+            return datetime.strptime(s, fmt)
         except ValueError:
             pass
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+    except ValueError:
+        return None
+
+
+def calibrate_offsets(raws: list[dict]) -> dict[str, timedelta | None]:
+    """Only Sysmon's UtcTime is reliably UTC. The fallback fields are not, depending on the dataset:
+    `@timestamp` may be collection time in UTC, or local time on a 12-hour clock with a fake 'Z';
+    `TimeCreated` may be local 12-hour time with no AM/PM. For each fallback field, learn the
+    offset to UtcTime (whole hours, median) from events that carry both. None = no evidence."""
+    offsets: dict[str, timedelta | None] = {}
+    for f in FALLBACK_TIME_FIELDS:
+        hours = []
+        for raw in raws:
+            utc, other = _parse_plain_utc(raw.get("UtcTime")), _parse_any(raw.get(f))
+            if utc and other:
+                hours.append(round((utc - other).total_seconds() / 3600))
+        offsets[f] = timedelta(hours=median(hours)) if hours else None
+    return offsets
+
+
+def fallback_ts(raw: dict, offsets: dict[str, timedelta | None]) -> str | None:
+    """Timestamp for an event without UtcTime, corrected with the dataset's learned offset.
+    `@timestamp` is trusted as-is when there is no evidence either way; `TimeCreated` is not."""
+    for f in FALLBACK_TIME_FIELDS:
+        t = _parse_any(raw.get(f))
+        if t is None:
+            continue
+        off = offsets.get(f)
+        if off is None:
+            return t.isoformat() if f == "@timestamp" else None
+        return (t + off).isoformat()
     return None
 
 
-def timecreated_offset(raws: list[dict]) -> timedelta | None:
-    """Some OTRF events only carry `TimeCreated`, which is local time on a 12-hour clock
-    *without* AM/PM (e.g. UtcTime 23:50:09 <-> TimeCreated 07:50:09). Learn the offset per
-    dataset from events that have both fields, rounded to whole hours. None if no pair exists.
-    """
-    hours = []
-    for raw in raws:
-        utc, local = _parse_plain(raw.get("UtcTime")), _parse_plain(raw.get("TimeCreated"))
-        if utc and local:
-            hours.append(round((utc - local).total_seconds() / 3600))
-    return timedelta(hours=median(hours)) if hours else None
-
-
-def fix_timecreated(value: str | None, offset: timedelta | None) -> str | None:
-    local = _parse_plain(value)
-    if local is None or offset is None:
-        return None
-    return (local + offset).isoformat()
+def _parse_plain_utc(ts: str | None) -> datetime | None:
+    return _parse_any(ts) if ts else None
 
 
 def normalize(raw: dict, dataset_id: str, line_no: int) -> dict[str, Any]:

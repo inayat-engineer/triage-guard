@@ -65,4 +65,6 @@ bypass; whoami". Notes are how a reviewer can check your call.
 - Decide from the evidence shown (`tg label show <id> --events 30` shows more). If you have to
   guess, use `unsure`.
 - The suggestion is rules-based and often wrong about techniques. Don't just press Enter.
-- Don't use an LLM to decide labels. The benchmark grades LLMs against these labels.
+- Prefer human labels. The current 124 were drafted by Claude at the project owner's request and are
+  marked `labeled_by: claude`; when you check one and agree or fix it, relabel it with `tg label set`
+  so it is recorded as `human`. Never use the models under test to decide labels.

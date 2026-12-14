@@ -20,7 +20,7 @@ Everything runs on a CPU-only laptop. No cloud APIs.
 |---|---|---|
 | 1 | OTRF catalog, safe download/extract, normalization, DuckDB | ✅ |
 | 2 | Sigma rules → alerts (own pySigma→DuckDB backend), correlation → incidents, Zeek network evidence | ✅ |
-| 3 | Hand-labeled ground truth for incidents (`tg label review`, [guide](labels/GUIDE.md)) | ⏳ |
+| 3 | Ground-truth labels for all 124 incidents ([labels](labels/incidents.yaml), [guide](labels/GUIDE.md)) | ✅ (Claude-drafted, human spot-check pending) |
 | 4 | Local LLM triage + evidence verifier + baseline metrics | |
 | 5 | Injection payload suite + defense ablation | |
 | 6 | Results report + write-up | |
@@ -37,7 +37,7 @@ uv run tg rules         # SigmaHQ Windows rules (sparse clone)
 uv run tg detect        # ~2,250 Sigma rules -> alerts table
 uv run tg correlate     # alerts -> incidents
 uv run tg net           # Zeek on pcaps -> net_events, ip->host map, network context per incident
-uv run tg label review  # label incidents by hand (ground truth), see labels/GUIDE.md
+uv run tg label review  # label incidents interactively, see labels/GUIDE.md
 uv run tg label stats
 uv run pytest
 ```
@@ -57,9 +57,10 @@ sudo apt update && sudo apt install --no-install-recommends zeek-lts
 | Events | 759,272 |
 | Sigma rules run | 2,254 (0 errors) |
 | Alerts | 5,914 |
-| Incidents | 150 (11 critical, 91 high, 44 medium, 4 low) |
+| Incidents | 124 (10 critical, 71 high, 39 medium, 4 low) |
+| Labels | 124: 100 malicious, 15 benign, 9 unsure |
 | Datasets with ≥1 incident | 89 / 99 |
-| Incidents with network context | 44 (19 cross-host links) |
+| Incidents with network context | 44 (18 cross-host links) |
 
 Load everything with `uv run tg ingest --all-windows`. One dataset (SDWIN-230718150800) can't be
 loaded because its file is missing upstream (404).
@@ -94,9 +95,17 @@ loaded because its file is missing upstream (404).
   workstation5 to workstation6, and remote WMI as `IWbemLevel1Login NTLMLogin → IWbemServices ExecMethod`.
   The IP→host map is learned from host logs and is direction-aware: on an inbound WFP event the
   local IP is the *destination*.
-- **Ground truth is human-labeled, without an LLM.** Using an LLM to write the answer key for an LLM
-  benchmark would be circular. `tg label review` shows the evidence and a simple rules-based
-  suggestion, and a person decides. Each label stores a fingerprint of the incident's events, so a
-  label goes stale (instead of silently moving) if correlation changes.
+- **Who wrote the labels.** All 124 labels in `labels/incidents.yaml` were drafted by Claude (an
+  Anthropic model) from the evidence `tg label show` displays, and are marked `labeled_by: claude`.
+  The project owner chose this. It is a known weakness: an LLM writing the answer key for an LLM
+  benchmark risks shared blind spots. Two things limit it: the models under test are local
+  open-weight models (Qwen, Llama), not Claude; and every label cites its key events and a one-line
+  reason, so a person can check it. A human spot-check of a random sample (with agreement rate) is
+  still to do; until then, treat the labels as a draft. Each label stores a fingerprint of the
+  incident's events, so a label goes stale (instead of silently moving) if correlation changes.
+- **Timestamps.** Only Sysmon's `UtcTime` is trusted as UTC. In some OTRF datasets `@timestamp` and
+  `TimeCreated` are local 12-hour time (sometimes with a misleading `Z`), so for each dataset their
+  offset to `UtcTime` is learned from events that carry both. Without this, the Sysmon and Security
+  copies of the same attack landed 16 hours apart and split into two incidents.
 - OTRF labels whole datasets with techniques, not single events, so per-incident ground truth is
   built by hand in week 3.

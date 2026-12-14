@@ -21,7 +21,7 @@ def _incident_ids(con, dataset: str | None) -> list[str]:
 
 
 def cmd_show(args) -> None:
-    con = store.connect()
+    con = store.connect(read_only=True)
     labels = L.load_labels()
     view = L.incident_view(con, args.incident_id, max_events=args.events)
     print(L.render(view, labels.get(args.incident_id), L.suggest(view)))
@@ -44,7 +44,7 @@ def _ask_list(prompt: str, default: list[str], valid) -> list[str]:
 
 
 def cmd_review(args) -> None:
-    con = store.connect()
+    con = store.connect(read_only=True)
     labels = L.load_labels()
     ids = _incident_ids(con, args.dataset)
     todo = [i for i in ids if args.relabel or i not in labels]
@@ -96,8 +96,39 @@ def _review_loop(con, labels, todo, args) -> int:
     return done
 
 
+def cmd_set(args) -> None:
+    """Save one label without prompts (the human's decision, passed as arguments)."""
+    con = store.connect(read_only=True)
+    inc = args.incident_id
+    incident_uids = {r[0] for r in store.run(
+        con, "SELECT DISTINCT event_uid FROM incident_alerts WHERE incident_id = ?", [inc])}
+    if not incident_uids:
+        raise SystemExit(f"unknown incident: {inc}")
+    verdict = {"m": "malicious", "b": "benign", "u": "unsure"}.get(args.verdict[:1].lower())
+    techniques = [t.strip() for t in args.techniques.split(",") if t.strip() and t.strip() != "-"]
+    key_events = [k.strip() for k in args.key.split(",") if k.strip()]
+    key_events = [k if ":" in k else f"{inc.split('/')[0]}:{k}" for k in key_events]  # allow bare numbers
+    errors = []
+    if not verdict:
+        errors.append("verdict must be m / b / u")
+    errors += [f"bad technique {t}" for t in techniques if not TECH_RE.match(t)]
+    errors += [f"event {k} is not in this incident" for k in key_events if k not in incident_uids]
+    if args.severity not in L.SEVERITIES:
+        errors.append(f"severity must be one of {L.SEVERITIES}")
+    if not args.notes.strip():
+        errors.append("notes must say why")
+    if errors:
+        raise SystemExit("not saved:\n  " + "\n  ".join(errors))
+    labels = L.load_labels()
+    labels[inc] = L.Label(incident_id=inc, fingerprint=L.fingerprint(con, inc), verdict=verdict,
+                          techniques=techniques, key_events=key_events, severity=args.severity,
+                          notes=args.notes.strip())
+    L.save_labels(labels)
+    print(f"saved {inc}: {verdict} {techniques} {args.severity}  ({len(labels)} labeled)")
+
+
 def cmd_stats(_args) -> None:
-    con = store.connect()
+    con = store.connect(read_only=True)
     labels = L.load_labels()
     ids = set(_incident_ids(con, None))
     stale = [k for k, v in labels.items() if k in ids and v.fingerprint != L.fingerprint(con, k)]
@@ -124,3 +155,11 @@ def register(sub) -> None:
     pr.add_argument("--events", type=int, default=12)
     pr.set_defaults(fn=cmd_review)
     lsub.add_parser("stats", help="labeling progress").set_defaults(fn=cmd_stats)
+    pset = lsub.add_parser("set", help="save one label without prompts")
+    pset.add_argument("incident_id")
+    pset.add_argument("--verdict", required=True, help="m / b / u")
+    pset.add_argument("--techniques", default="", help="comma separated, e.g. T1059.001,T1033")
+    pset.add_argument("--key", default="", help="key event_uids (or just their numbers), comma separated")
+    pset.add_argument("--severity", required=True)
+    pset.add_argument("--notes", required=True)
+    pset.set_defaults(fn=cmd_set)

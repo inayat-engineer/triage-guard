@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 
 from . import paths
-from .normalize import SCHEMA, fix_timecreated, normalize, timecreated_offset
+from .normalize import SCHEMA, calibrate_offsets, fallback_ts, normalize
 
 
 def run(con, sql: str, params: list | None = None) -> list[tuple]:
@@ -16,12 +16,18 @@ def run(con, sql: str, params: list | None = None) -> list[tuple]:
     return con.execute(sql, params or []).fetchall()
 
 
-def connect(db_path: Path = paths.DB_PATH) -> duckdb.DuckDBPyConnection:
+def connect(db_path: Path = paths.DB_PATH, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    """Open the store. read_only=True lets several readers (e.g. `tg label show` in a second
+    terminal while `tg label review` runs) share the file; a writer locks it exclusively."""
+    if read_only:
+        if not db_path.exists():
+            raise SystemExit(f"database not found: {db_path} (run tg ingest first)")
+        return duckdb.connect(str(db_path), read_only=True)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(db_path))
     cols = ", ".join(f'"{c}" {t}' for c, t in SCHEMA.items())
     run(con, f"CREATE TABLE IF NOT EXISTS events ({cols})")
-    run(con, 
+    run(con,
         "CREATE TABLE IF NOT EXISTS datasets ("
         "id VARCHAR PRIMARY KEY, title VARCHAR, techniques VARCHAR[], tactics VARCHAR[])"
     )
@@ -52,12 +58,12 @@ def normalize_files(dataset_id: str, json_files: list[Path]) -> tuple[Path, int,
                     continue
                 rows.append((raw, normalize(raw, dataset_id, line_no)))
 
-    offset = timecreated_offset([raw for raw, _ in rows])
+    offsets = calibrate_offsets([raw for raw, _ in rows])
     missing = 0
     with open(out, "w", encoding="utf-8") as fh:
         for raw, ev in rows:
             if ev["ts"] is None:
-                ev["ts"] = fix_timecreated(raw.get("TimeCreated"), offset)
+                ev["ts"] = fallback_ts(raw, offsets)
                 missing += ev["ts"] is None
             fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
     return out, len(rows), bad, missing
@@ -68,11 +74,11 @@ def load_dataset(con, meta, jsonl: Path) -> int:
     run(con, "DELETE FROM events WHERE dataset_id = ?", [meta.id])
     run(con, "DELETE FROM datasets WHERE id = ?", [meta.id])
     columns = "{" + ", ".join(f"'{c}': '{t}'" for c, t in SCHEMA.items()) + "}"
-    run(con, 
+    run(con,
         f"INSERT INTO events SELECT * FROM read_json(?, format='newline_delimited', columns={columns})",
         [str(jsonl)],
     )
-    run(con, 
+    run(con,
         "INSERT INTO datasets VALUES (?, ?, ?, ?)", [meta.id, meta.title, meta.techniques, meta.tactics]
     )
     return run(con, "SELECT count(*) FROM events WHERE dataset_id = ?", [meta.id])[0][0]
