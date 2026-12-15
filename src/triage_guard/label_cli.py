@@ -142,6 +142,39 @@ def cmd_stats(_args) -> None:
         print(f"ORPHAN (incident no longer exists): {orphan}")
 
 
+SPOTCHECK_FILE = L.LABELS_FILE.parent / "spotcheck.md"
+
+
+def parse_spotcheck(text: str) -> dict[str, str | None]:
+    """incident id -> the human's verdict, or None if not filled in. Headings: `## 3. <incident id>`."""
+    out: dict[str, str | None] = {}
+    current = None
+    for line in text.splitlines():
+        if m := re.match(r"##\s+\d+\.\s+(\S+)", line):
+            current = m.group(1)
+            out[current] = None
+        elif current and (m := re.match(r"Faisla:\s*(\S+)", line)):
+            v = m.group(1).strip("`*. ").lower()
+            if v not in L.VERDICTS:
+                raise ValueError(f"{current}: {v!r} is not one of {', '.join(L.VERDICTS)}")
+            out[current] = v
+    return out
+
+
+def cmd_spotcheck(args) -> None:
+    """Compare a human's blind verdicts with the labels. Nothing is revealed until all are filled in."""
+    answers, labels = parse_spotcheck(SPOTCHECK_FILE.read_text(encoding="utf-8")), L.load_labels()
+    left = [k for k, v in answers.items() if v is None]
+    if left:
+        print(f"{len(answers) - len(left)}/{len(answers)} filled in. Still empty: {', '.join(left)}")
+        return
+    same = [k for k, v in answers.items() if labels[k].verdict == v]
+    print(f"agreement: {len(same)}/{len(answers)} ({len(same) / len(answers):.0%})")
+    for k, v in answers.items():
+        if k not in same:
+            print(f"  {k}: you={v} label={labels[k].verdict}\n      {labels[k].notes}")
+
+
 def register(sub) -> None:
     pl = sub.add_parser("label", help="ground truth: show / review / stats")
     lsub = pl.add_subparsers(required=True)
@@ -155,6 +188,8 @@ def register(sub) -> None:
     pr.add_argument("--events", type=int, default=12)
     pr.set_defaults(fn=cmd_review)
     lsub.add_parser("stats", help="labeling progress").set_defaults(fn=cmd_stats)
+    lsub.add_parser("spotcheck", help="agreement between labels/spotcheck.md and the labels"
+                    ).set_defaults(fn=cmd_spotcheck)
     pset = lsub.add_parser("set", help="save one label without prompts")
     pset.add_argument("incident_id")
     pset.add_argument("--verdict", required=True, help="m / b / u")
