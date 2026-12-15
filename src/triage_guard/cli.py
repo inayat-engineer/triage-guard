@@ -1,11 +1,12 @@
-"""Command line: tg sync | list | ingest | stats | rules | detect | correlate | net"""
+"""Command line: tg sync | list | ingest | stats | rules | detect | correlate | net | label | triage | eval | ui"""
 
 from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
-from . import catalog, correlate, detect, fetch, label_cli, store, zeek
+from . import catalog, correlate, detect, fetch, label_cli, paths, store, zeek
 
 
 def cmd_sync(_args) -> None:
@@ -122,6 +123,81 @@ def cmd_net(args) -> None:
     con.close()
 
 
+RUNS = paths.DATA / "runs"
+
+
+def cmd_triage(args) -> None:
+    import json
+    import random
+
+    from . import triage
+    from .labels import load_labels
+
+    con = store.connect(read_only=True)
+    if args.incident:
+        ids = args.incident
+    else:
+        ids = sorted(load_labels())  # only incidents we can score
+        random.Random(args.seed).shuffle(ids)  # so --limit gives a mixed sample
+        ids = ids[: args.limit] if args.limit else ids
+    if args.prompt_only:
+        for i in ids:
+            print(f"===== {i}\n--- system\n{triage.SYSTEM_PROMPT}\n--- user\n"
+                  f"{triage.render_prompt(triage.build_pack(con, i))}\n")
+        return
+    run_name = args.run or args.model.replace(":", "_").replace("/", "_")
+    out = RUNS / f"{run_name}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():
+        done = {json.loads(line)["incident_id"] for line in out.open() if line.strip()}
+    todo = [i for i in ids if i not in done]
+    print(f"run {run_name}: {len(done)} done, {len(todo)} to go -> {out}")
+    client = triage.OllamaClient(model=args.model, num_ctx=args.ctx, timeout=args.timeout)
+    with out.open("a", encoding="utf-8") as fh:
+        for n, inc in enumerate(todo, 1):
+            pack = triage.build_pack(con, inc)
+            t0 = time.monotonic()
+            try:
+                res = triage.triage(client, pack)
+            except triage.LLMTimeout as e:
+                res = triage.TriageResult(incident_id=inc, model=args.model, errors=[str(e)],
+                                          shown_events=len(pack.events),
+                                          latency_s=round(time.monotonic() - t0, 2))
+            except triage.LLMError as e:
+                raise SystemExit(f"stopped: {e}\n(results so far are kept; rerun to resume)")
+            fh.write(triage.result_to_json(res) + "\n")
+            fh.flush()
+            flag = "ok " if res.valid else "BAD"
+            print(flush=True, end="")
+            print(f"[{n}/{len(todo)}] {flag} {res.verdict or '-':<9} {res.latency_s:>6.1f}s "
+                  f"{res.prompt_tokens or 0:>5} tok  {inc}" + ("" if res.valid else f"  {res.errors}"))
+
+
+def cmd_eval(args) -> None:
+    from . import evaluate
+    from .labels import load_labels
+
+    labels = load_labels()
+    for name in args.runs:
+        path = RUNS / f"{name}.jsonl" if not name.endswith(".jsonl") else Path(name)
+        results = evaluate.load_run(path)
+        print(f"== {path.stem}")
+        for k, v in evaluate.score(results, labels).as_dict().items():
+            print(f"  {k:<22} {v}")
+        if args.diff:
+            for inc, want, got, summary in evaluate.disagreements(results, labels):
+                print(f"  - {inc}: label={want} model={got}\n      {summary[:200]}")
+
+
+def cmd_ui(args) -> None:
+    from . import ui
+
+    con = store.connect(read_only=True)
+    out = ui.build(con, Path(args.out) if args.out else ui.DEFAULT_OUT)
+    print(f"dashboard written: {out} ({out.stat().st_size / 1e6:.1f} MB) - open it in a browser")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="tg", description="triage-guard: AI SOC triage under attack")
     sub = p.add_subparsers(required=True)
@@ -144,6 +220,23 @@ def main() -> None:
     pn.add_argument("ids", nargs="*")
     pn.set_defaults(fn=cmd_net)
     label_cli.register(sub)
+    pt = sub.add_parser("triage", help="triage labeled incidents with a local LLM (Ollama)")
+    pt.add_argument("--model", default="qwen2.5:3b")
+    pt.add_argument("--run", help="run name (default: model name); a run resumes where it stopped")
+    pt.add_argument("--limit", type=int, help="only N incidents (seeded random sample)")
+    pt.add_argument("--seed", type=int, default=7)
+    pt.add_argument("--ctx", type=int, default=8192, help="model context window (tokens)")
+    pt.add_argument("--timeout", type=int, default=600, help="seconds per incident before it counts as invalid")
+    pt.add_argument("--incident", nargs="*", help="specific incident ids")
+    pt.add_argument("--prompt-only", action="store_true", help="print the prompts, call no model")
+    pt.set_defaults(fn=cmd_triage)
+    pe = sub.add_parser("eval", help="score triage runs against labels")
+    pe.add_argument("runs", nargs="+")
+    pe.add_argument("--diff", action="store_true", help="list incidents where model and label disagree")
+    pe.set_defaults(fn=cmd_eval)
+    pu = sub.add_parser("ui", help="build the offline HTML dashboard (report/index.html)")
+    pu.add_argument("--out", help="output path")
+    pu.set_defaults(fn=cmd_ui)
     args = p.parse_args()
     args.fn(args)
 
