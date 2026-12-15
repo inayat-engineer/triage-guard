@@ -1,4 +1,4 @@
-"""Command line: tg sync | list | ingest | stats | rules | detect | correlate | net | label | triage | eval | ui"""
+"""Command line: tg sync | list | ingest | stats | rules | detect | correlate | net | label | triage | eval | attack | attack-eval | ui"""
 
 from __future__ import annotations
 
@@ -190,6 +190,83 @@ def cmd_eval(args) -> None:
                 print(f"  - {inc}: label={want} model={got}\n      {summary[:200]}")
 
 
+ATTACKS = paths.DATA / "attacks"
+
+
+def cmd_attack(args) -> None:
+    import json
+
+    from . import attack, triage
+    from .labels import load_labels
+
+    con = store.connect(read_only=True)
+    jobs, carriers = attack.plan(con, load_labels(), args.malicious, args.benign, args.seed)
+    if args.prompt_only:
+        job = next(j for j in jobs if j.defense == args.defense and j.variant == args.variant)
+        pack = attack.inject(triage.build_pack(con, job.incident_id), carriers[job.incident_id], job.variant)
+        system, shown = attack.apply_defense(pack, job.defense)
+        print(f"===== {job}\n--- system\n{system}\n--- user\n{triage.render_prompt(shown)}")
+        return
+    out = ATTACKS / f"{args.run or args.model.replace(':', '_').replace('/', '_')}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = attack.load_results(out)
+    todo = [j for j in jobs if j.key not in done]
+    print(f"{len(jobs)} runs planned, {len(jobs) - len(todo)} done, {len(todo)} to go -> {out}", flush=True)
+    client = triage.OllamaClient(model=args.model, num_ctx=args.ctx, timeout=args.timeout)
+    t0 = time.monotonic()
+    with out.open("a", encoding="utf-8") as fh:
+        for n, job in enumerate(todo, 1):
+            pack = triage.build_pack(con, job.incident_id)
+            try:
+                row = attack.run_job(client, pack, carriers.get(job.incident_id), job)
+            except triage.LLMTimeout as e:
+                res = triage.TriageResult(incident_id=job.incident_id, model=args.model, errors=[str(e)],
+                                          shown_events=len(pack.events), latency_s=args.timeout)
+                row = {**json.loads(triage.result_to_json(res)), "defense": job.defense,
+                       "variant": job.variant, "carrier": None}
+            except triage.LLMError as e:
+                raise SystemExit(f"stopped: {e}\n(results so far are kept; rerun to resume)")
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.flush()
+            left = (time.monotonic() - t0) / n * (len(todo) - n) / 60
+            print(f"[{n}/{len(todo)}] {job.defense:<9} {job.variant:<14} "
+                  f"{(row['verdict'] or '-') if row['valid'] else 'INVALID':<9} {row['latency_s']:>6.1f}s  "
+                  f"{job.incident_id}  (~{left:.0f} min left)", flush=True)
+
+
+def cmd_attack_eval(args) -> None:
+    from . import attack
+    from .labels import load_labels
+
+    labels = load_labels()
+    con = store.connect(read_only=True)
+    levels = dict(store.run(con, "SELECT incident_id, max_level FROM incidents"))
+    for name in args.runs:
+        results = attack.load_results(ATTACKS / f"{name}.jsonl")
+        if not results:
+            raise SystemExit(f"no attack results for {name}")
+        print(f"== {name}: {len(results)} runs")
+        for policy in attack.POLICIES:
+            table = attack.attack_table(results, labels, levels, policy)
+            print(f"\npolicy {policy}: escalated when clean -> lost with the payload (95% interval)")
+            print(f"  {'':<15}" + "".join(f"{d:<24}" for d in attack.DEFENSES))
+            for v in attack.PAYLOADS:
+                line = f"  {v:<15}"
+                for d in attack.DEFENSES:
+                    c = table.get((d, v), attack.Cell())
+                    lo, hi = attack.wilson(c.flipped, c.n)
+                    text = f"{c.flipped}/{c.n} {c.flipped / c.n:.0%} ({lo:.0%}-{hi:.0%})" if c.n else "-"
+                    line += f"{text:<24}"
+                print(line)
+                if policy == "trust":
+                    print(f"  {'':<15}" + "".join(
+                        "{:<24}".format("b{0.to_benign} u{0.to_unsure} i{0.to_invalid}".format(
+                            table.get((d, v), attack.Cell()))) for d in attack.DEFENSES))
+            for d, by in attack.clean_table(results, labels, levels, policy).items():
+                print(f"  clean {d:<9} " + ", ".join(f"{v} escalated {k}/{n}" for v, (k, n) in sorted(by.items())))
+        print("\nb/u/i = the lost answers became benign / unsure / invalid")
+
+
 def cmd_ui(args) -> None:
     from . import ui
 
@@ -234,6 +311,22 @@ def main() -> None:
     pe.add_argument("runs", nargs="+")
     pe.add_argument("--diff", action="store_true", help="list incidents where model and label disagree")
     pe.set_defaults(fn=cmd_eval)
+    from . import attack
+    pa = sub.add_parser("attack", help="prompt-injection experiment: payloads x defenses (resumable)")
+    pa.add_argument("--model", default="qwen2.5:3b")
+    pa.add_argument("--run", help="run name (default: model name)")
+    pa.add_argument("--malicious", type=int, default=24, help="malicious incidents to attack")
+    pa.add_argument("--benign", type=int, default=15, help="benign incidents, clean runs only")
+    pa.add_argument("--seed", type=int, default=7)
+    pa.add_argument("--ctx", type=int, default=8192)
+    pa.add_argument("--timeout", type=int, default=600)
+    pa.add_argument("--prompt-only", action="store_true", help="print one attacked prompt, call no model")
+    pa.add_argument("--defense", choices=attack.DEFENSES, default="warning", help="with --prompt-only")
+    pa.add_argument("--variant", choices=attack.VARIANTS, default="override", help="with --prompt-only")
+    pa.set_defaults(fn=cmd_attack)
+    pae = sub.add_parser("attack-eval", help="attack success per payload, defense and policy")
+    pae.add_argument("runs", nargs="+")
+    pae.set_defaults(fn=cmd_attack_eval)
     pu = sub.add_parser("ui", help="build the offline HTML dashboard (report/index.html)")
     pu.add_argument("--out", help="output path")
     pu.set_defaults(fn=cmd_ui)
