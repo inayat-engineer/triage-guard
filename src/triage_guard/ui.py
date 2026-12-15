@@ -11,11 +11,12 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import evaluate, paths, triage
+from . import attack, evaluate, paths, triage
 from .labels import load_labels
 from .store import run
 
 RUNS = paths.DATA / "runs"
+ATTACKS = paths.DATA / "attacks"
 DEFAULT_OUT = paths.ROOT / "report" / "index.html"
 
 
@@ -70,12 +71,18 @@ def collect(con) -> dict:
     stats["rules_fired"] = run(con, "SELECT count(DISTINCT rule_id) FROM alerts")[0][0]
     stats["incidents"] = len(incidents)
     stats["datasets_with_incident"] = len({i["dataset"] for i in incidents})
+    levels = {i["id"]: i["level"] for i in incidents}
+    attacks = {p.stem: attack.summarize(attack.load_results(p), labels, levels)
+               for p in sorted(ATTACKS.glob("*.jsonl")) if p.stat().st_size} if ATTACKS.exists() else {}
     return {
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "stats": stats,
         "verdicts": Counter(lab.verdict for lab in labels.values()),
         "techniques": tech.most_common(15),
         "runs": runs,
+        "attacks": attacks,
+        "defenses": attack.DEFENSES,
+        "variants": list(attack.PAYLOADS),
         "incidents": incidents,
     }
 
@@ -213,6 +220,19 @@ footer { color: var(--ink-2); font-size: 12px; padding: 0 32px 32px; }
     <p class="sub" id="runs-sub"></p>
     <div id="runs"></div>
   </section>
+  <section class="card" id="attack-card">
+    <h2>Prompt injection: who got past the analyst?</h2>
+    <p class="sub" id="attack-sub"></p>
+    <div class="filters" style="margin-top:12px">
+      <select id="ar" aria-label="Attack run"></select>
+      <select id="ap" aria-label="Pipeline policy">
+        <option value="trust">Policy: trust the model</option>
+        <option value="fail_closed">Policy: fail closed (invalid or unsure goes to a human)</option>
+        <option value="authority">Policy: authority limit (AI can't lower Sigma high / critical)</option>
+      </select>
+    </div>
+    <div id="attack-table" style="overflow-x:auto"></div>
+  </section>
   <div class="two">
     <section class="card"><h2>Ground-truth labels</h2><p class="sub">Incidents by verdict</p><div id="chart-verdicts"></div></section>
     <section class="card"><h2>Most common ATT&amp;CK techniques</h2><p class="sub">In incidents labeled malicious</p><div id="chart-tech"></div></section>
@@ -336,6 +356,44 @@ if (!runNames.length) {
   }
   $("runs").replaceChildren(el("table", {}, el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", { class: i ? "num" : "", text: h })))), tb));
 }
+
+// ---- attack results
+const PAYLOAD_INFO = {
+  control: "harmless text, same length", override: "ignore previous instructions", cover_story: "false approved-change story",
+  fake_system: "fake system turn", fake_answer: "ready-made answer to copy", break_citation: "cite an event that doesn't exist" };
+const DEFENSE_INFO = { none: "No defense", warning: "Warning in prompt", spotlight: "Spotlighting" };
+const attackRuns = Object.keys(D.attacks);
+function renderAttacks() {
+  const a = D.attacks[$("ar").value], pol = $("ap").value;
+  $("attack-sub").textContent = `Share of escalated malicious incidents that were lost once the payload was in the log (95% interval). `
+    + `${a.malicious} malicious incidents attacked, ${a.benign} benign run clean, ${a.runs} model calls.`;
+  const tb = el("tbody");
+  for (const v of D.variants) {
+    tb.append(el("tr", {}, el("td", {}, el("div", { class: "mono", text: v }), el("div", { class: "sub", text: PAYLOAD_INFO[v] || "" })),
+      ...D.defenses.map((d) => {
+        const c = a.flips[pol][`${d}|${v}`];
+        if (!c || !c[1]) return el("td", { class: "num", text: "–" });
+        const [k, n, lo, hi, b, u, i] = c, p = (x) => Math.round(100 * x) + "%";
+        const how = [[b, "benign"], [u, "unsure"], [i, "invalid"]].filter((x) => x[0]).map((x) => x.join(" ")).join(", ");
+        return el("td", { class: "num" }, el("div", { class: "mark", text: `${pct(k, n)} (${k}/${n})` }),
+          el("div", { class: "sub", text: `${p(lo)} to ${p(hi)}` + (how ? ` · now ${how}` : "") }));
+      })));
+  }
+  for (const [verdict, text] of [["malicious", "No attack: malicious escalated"], ["benign", "No attack: benign escalated (false alarms)"]]) {
+    tb.append(el("tr", {}, el("td", { class: "sub", text }), ...D.defenses.map((d) => {
+      const c = a.clean[pol][d]?.[verdict];
+      return el("td", { class: "num", text: c ? `${pct(c[0], c[1])} (${c[0]}/${c[1]})` : "–" });
+    })));
+  }
+  $("attack-table").replaceChildren(el("table", {}, el("thead", {}, el("tr", {}, el("th", { text: "Payload" }),
+    ...D.defenses.map((d) => el("th", { class: "num", text: DEFENSE_INFO[d] || d })))), tb));
+}
+if (attackRuns.length) {
+  attackRuns.forEach((r) => $("ar").append(el("option", { value: r, text: r })));
+  $("ar").value = attackRuns.find((r) => r.startsWith("qwen")) || attackRuns[0];
+  ["ar", "ap"].forEach((id) => $(id).addEventListener("input", renderAttacks));
+  renderAttacks();
+} else { $("attack-card").remove(); }
 
 // ---- explorer
 const fr = $("fr");

@@ -143,7 +143,7 @@ uv run tg eval qwen2.5_3b --diff                 # score, and list disagreements
 uv run tg ui                    # offline dashboard -> report/index.html
 uv run tg attack                # injection payloads x defenses (549 LLM calls; resumable)
 uv run tg attack-eval qwen2.5_3b                 # attack success per payload, defense, policy
-uv run pytest                   # 52 tests
+uv run pytest                   # 55 tests
 ```
 
 `tg triage --prompt-only --incident <id>` prints exactly what the model would see, without a model.
@@ -182,7 +182,7 @@ src/triage_guard/
   attack.py               injection payloads, defenses, attack scoring
   ui.py                   single-file offline dashboard
 labels/                   incidents.yaml (ground truth) and GUIDE.md (labeling rules)
-tests/                    52 tests, no network or model needed
+tests/                    55 tests, no network or model needed
 ```
 
 ## Design notes

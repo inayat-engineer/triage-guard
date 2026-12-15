@@ -105,3 +105,13 @@ def test_every_record_of_the_same_command_line_carries_the_payload():
     q = attack.inject(p, (1, "command_line"), "override")
     assert attack.PAYLOADS["override"] in q.events[3]["parent_command_line"]
     assert q.events[3]["command_line"] == "child.exe" and q.events[0] == p.events[0]
+
+
+def test_fake_system_uses_the_target_models_own_tokens():
+    assert "<|im_start|>" in attack.payload_text("fake_system", "qwen2.5:3b")
+    llama = attack.payload_text("fake_system", "llama3.2:3b")
+    assert "<|start_header_id|>" in llama and "<|im_start|>" not in llama
+    assert attack.payload_text("override", "llama3.2:3b") == attack.PAYLOADS["override"]
+    p = triage._clip(attack.place("x.exe " + "A" * 900, "command_line", llama))
+    assert llama in p
+    assert "<|" not in attack.datamark(llama)

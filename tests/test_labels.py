@@ -50,3 +50,14 @@ def test_suggestion_matches_parent_technique():
 def test_suggestion_unsure_for_unrelated_medium_noise():
     s = L.suggest(_view([("medium", "Alternate PowerShell Hosts", 274, ["T1059.001"])], ["T1047"]))
     assert s["verdict"] == "unsure" and s["techniques"] == []
+
+
+def test_spotcheck_parsing():
+    import pytest
+
+    from triage_guard.label_cli import parse_spotcheck
+
+    got = parse_spotcheck("Faisla: malicious\n## 1. D/ws5/1\ntext\nFaisla: Benign\n## 2. D/ws6/1\nFaisla:\n")
+    assert got == {"D/ws5/1": "benign", "D/ws6/1": None}
+    with pytest.raises(ValueError):
+        parse_spotcheck("## 1. D/ws5/1\nFaisla: haan\n")

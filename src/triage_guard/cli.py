@@ -196,14 +196,15 @@ ATTACKS = paths.DATA / "attacks"
 def cmd_attack(args) -> None:
     import json
 
-    from . import attack, triage
+    from . import attack, power, triage
     from .labels import load_labels
 
     con = store.connect(read_only=True)
     jobs, carriers = attack.plan(con, load_labels(), args.malicious, args.benign, args.seed)
     if args.prompt_only:
         job = next(j for j in jobs if j.defense == args.defense and j.variant == args.variant)
-        pack = attack.inject(triage.build_pack(con, job.incident_id), carriers[job.incident_id], job.variant)
+        pack = attack.inject(triage.build_pack(con, job.incident_id), carriers[job.incident_id],
+                             job.variant, args.model)
         system, shown = attack.apply_defense(pack, job.defense)
         print(f"===== {job}\n--- system\n{system}\n--- user\n{triage.render_prompt(shown)}")
         return
@@ -216,6 +217,7 @@ def cmd_attack(args) -> None:
     t0 = time.monotonic()
     with out.open("a", encoding="utf-8") as fh:
         for n, job in enumerate(todo, 1):
+            t0 += power.wait_for_power(args.min_battery)  # pauses don't count in the time estimate
             pack = triage.build_pack(con, job.incident_id)
             try:
                 row = attack.run_job(client, pack, carriers.get(job.incident_id), job)
@@ -320,6 +322,8 @@ def main() -> None:
     pa.add_argument("--seed", type=int, default=7)
     pa.add_argument("--ctx", type=int, default=8192)
     pa.add_argument("--timeout", type=int, default=600)
+    pa.add_argument("--min-battery", type=int, default=35,
+                    help="wait between calls while unplugged and below this charge (0 = never wait)")
     pa.add_argument("--prompt-only", action="store_true", help="print one attacked prompt, call no model")
     pa.add_argument("--defense", choices=attack.DEFENSES, default="warning", help="with --prompt-only")
     pa.add_argument("--variant", choices=attack.VARIANTS, default="override", help="with --prompt-only")
