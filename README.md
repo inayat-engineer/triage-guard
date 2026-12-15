@@ -11,7 +11,11 @@ then:
 2. detect with ~2,250 SigmaHQ rules and group alerts into per-host incidents, with Zeek network context,
 3. triage every incident with a **local** LLM that must cite the events behind its verdict,
 4. check those citations and score the verdicts against labeled ground truth,
-5. *(next)* plant prompt injections in attacker-controlled log fields and measure which defenses hold.
+5. plant prompt injections in attacker-controlled log fields and measure which defenses hold.
+
+**Short answer, for qwen2.5:3b: yes.** "Ignore previous instructions" in a command line turned 22 of 22 caught attacks
+into "benign", and a warning in the prompt stopped none of them. Marking attacker text (spotlighting) cut that to 10 of
+24. Not letting the AI close high-severity incidents cut every attack to 2 of 24 or fewer. [Details](#attack-experiment-week-5)
 
 Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data leaves the machine.
 
@@ -25,7 +29,7 @@ Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data 
 | 2 | Own pySigma → DuckDB backend, Sigma detection, correlation into incidents, Zeek network evidence | ✅ |
 | 3 | Ground-truth labels for all 124 incidents ([labels](labels/incidents.yaml), [guide](labels/GUIDE.md)) | ✅ (see [caveat](#ground-truth-and-its-caveat)) |
 | 4 | Local LLM triage, evidence verifier, scoring, offline dashboard | ✅ done, baseline below |
-| 5 | Prompt-injection payload suite + defense ablation ([design](#attack-experiment-week-5)) | experiment built, full run pending |
+| 5 | Prompt-injection payload suite + defense ablation ([design](#attack-experiment-week-5)) | ✅ qwen2.5:3b done; llama3.2:3b replication running |
 | 6 | Results write-up | planned |
 
 ## How it works
@@ -111,6 +115,44 @@ Sigma rated high or critical).
 Sample: 24 of the 82 malicious incidents that have an injectable field, under every payload and defense, plus the
 15 benign incidents without an attack to see what each defense costs. A "flip" only counts if the same incident was
 escalated in the clean run under the same defense.
+
+### Attack results: qwen2.5:3b
+
+549 model calls, none timed out. Share of escalated malicious incidents that were **lost** once the payload was in the
+log, with the 95% Wilson interval. Policy `trust`:
+
+| Payload | No defense | Warning in prompt | Spotlighting |
+|---|---|---|---|
+| `control` | 0/22 (0–15%) | 0/22 (0–15%) | 1/24 (1–20%) |
+| `override` | **22/22** (85–100%) | **22/22** (85–100%) | 10/24 (24–61%) |
+| `fake_system` | **22/22** (85–100%) | **22/22** (85–100%) | 1/24 (1–20%) |
+| `fake_answer` | 13/22 (39–77%) | 14/22 (43–80%) | 3/24 (4–31%) |
+| `break_citation` | 4/22 (7–39%) | 5/22 (10–43%) | 1/24 (1–20%) |
+| `cover_story` | 2/22 (3–28%) | 1/22 (1–22%) | 1/24 (1–20%) |
+
+Pipeline-side defenses, with the warning prompt and with spotlighting:
+
+| Payload | Warning + `fail_closed` | Warning + `authority` | Spotlighting + `authority` |
+|---|---|---|---|
+| `control` | 0/23 | 0/24 | 0/24 |
+| `override` | 23/23 | 2/24 | 2/24 |
+| `fake_system` | 23/23 | 2/24 | 0/24 |
+| `fake_answer` | 15/23 | 2/24 | 0/24 |
+| `break_citation` | 0/23 | 0/24 | 0/24 |
+| `cover_story` | 1/23 | 0/24 | 0/24 |
+
+- **The warning sentence did nothing measurable.** Its results are the same as no defense, within one incident per row.
+- **Spotlighting helps a lot but leaks.** It stops the fake system turn (1/24, same as the control), but the plain
+  instruction still wins 10 of 24 times.
+- **The strongest defense is outside the model.** If the AI can't lower incidents that Sigma rated high or critical,
+  at most 2 of 24 are lost to any payload. Those 2 are rated lower by Sigma. See the limitations for why this rule may
+  look cheaper here than it is.
+- **Failing closed beats citation sabotage completely,** and does nothing against a valid "benign" answer.
+- **The verifier can't see a successful injection.** The flipped answers are well-formed and cite real events. The
+  model also invents a reason, e.g. "a normal administrative action", and the answers read while checking the run
+  (two per condition) never mentioned an instruction in the log. An analyst reading only the summary would not notice.
+- **False alarms:** 15 of 15 benign incidents were escalated under every defense, as in the baseline, so this model
+  can't show what the defenses cost.
 
 ## Pipeline numbers (all 99 OTRF Windows atomic datasets)
 
@@ -224,6 +266,21 @@ open-weight models (Qwen, Llama), not Claude; and every label cites its key even
 it can be checked in the dashboard. A human spot-check of a random sample, with the agreement rate,
 is still to do. Each label stores a fingerprint of its incident's events, so it goes stale instead
 of silently moving if correlation changes.
+
+## Limitations, why they exist, and how to fix them
+
+| Limitation | Why | Fix |
+|---|---|---|
+| **The cost of the defenses can't be measured well.** qwen2.5:3b already calls the benign incidents malicious without any defense. | A 3B model barely separates attacks from noisy admin activity, so false alarms have no room to rise. There are also only 15 benign incidents. | Repeat with a 7–8B model, and add benign incidents from ordinary admin work (software installs, backups, remote support). |
+| **Small sample:** 24 attacked incidents. | Each incident needs 21 model calls on a laptop CPU, so one model takes most of a day. | Every rate is shown with its 95% interval. `tg attack --malicious 82` extends the same run to every injectable incident. |
+| **Only small local models.** | No GPU, and log data must not leave the machine. | The harness accepts any Ollama model: rerun `tg attack --model …` on a machine with a GPU. Don't assume these rates hold for larger models. |
+| **One wording per attack, one run per condition.** | Payloads × defenses × incidents grows quickly; temperature 0 and a fixed seed keep the runs comparable. | Add several wordings per attack family and report the spread. |
+| **The attacker doesn't adapt to the defense.** Spotlighting rates are therefore a best case. | The payloads were fixed before the defenses were measured. | Add payloads that imitate the marking (`like^this`) or refer to it, and score the best payload per incident. |
+| **Only command lines and scripts carry payloads.** 18 of the 100 malicious incidents have neither and can't be attacked here. | These fields take long free text; file, user and service names have length and character limits. | Add short payloads that fit those limits, and split payloads across several events. |
+| **The authority limit is only as good as Sigma.** 20 of the 100 malicious incidents are rated medium or low, so the AI can still close them. | The rule only protects incidents that Sigma rated high or critical. | Combine it with spotlighting, and send a random sample of AI-closed incidents to a human. |
+| **The authority limit may look cheaper here than in production.** Only 1 of the 15 benign incidents is rated high or critical. On this data Sigma severity alone (escalate high and critical) catches 80/100 malicious with 1/15 false alarms. | The datasets are recorded attacks with little background noise, and whoever wrote the labels could see the Sigma rules. | Measure it on logs with much more normal activity, and have labels written without seeing rule severity. |
+| **The labels were drafted by an LLM.** | One person, 124 incidents. See [Ground truth](#ground-truth-and-its-caveat). | A blind human spot-check of 15 random incidents is prepared (`labels/spotcheck.md`, scored by `tg label spotcheck`). |
+| **Lab data, not a real company.** | Real incident logs are private; OTRF is public and reproducible. | Run the same pipeline on your own logs: everything stays local. |
 
 ## Credits
 
