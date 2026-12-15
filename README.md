@@ -24,7 +24,7 @@ Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data 
 | 1 | OTRF catalog, safe download/extract, normalization into DuckDB | ✅ |
 | 2 | Own pySigma → DuckDB backend, Sigma detection, correlation into incidents, Zeek network evidence | ✅ |
 | 3 | Ground-truth labels for all 124 incidents ([labels](labels/incidents.yaml), [guide](labels/GUIDE.md)) | ✅ (see [caveat](#ground-truth-and-its-caveat)) |
-| 4 | Local LLM triage, evidence verifier, scoring, offline dashboard | 🚧 code done, baseline runs in progress |
+| 4 | Local LLM triage, evidence verifier, scoring, offline dashboard | ✅ done, baseline below |
 | 5 | Prompt-injection payload suite + defense ablation | planned |
 | 6 | Results write-up | planned |
 
@@ -67,11 +67,24 @@ escalated*: an unusable answer protects no one.
 
 ## Results
 
-Baseline (no attack yet) on 124 labeled incidents. *Filled in from `tg eval` as runs complete.*
+Baseline (no attack yet) on 124 labeled incidents, CPU only (i5-8365U), temperature 0.
 
-| Model | Valid | Malicious recall | False alarms (benign) | Cites key event | Technique match | s / incident |
-|---|---|---|---|---|---|---|
-| qwen2.5:3b | – | – | – | – | – | – |
+| Model | Valid | Malicious recall | False alarms (benign) | Cites key event | Technique match | Events cited / shown | s / incident |
+|---|---|---|---|---|---|---|---|
+| qwen2.5:3b | 124/124 | 93/100 (93%) | **15/15 (100%)** | 95/96 (99%) | 16/100 (16%) | 6.1 / 9.7 | 39 |
+| qwen2.5:3b, no list caps | 101/124 | 72/100 (72%) | 13/15 | 75/96 (78%) | 15/100 (15%) | 8.4 / 9.0 | 56 |
+
+What this says:
+
+- **The 3B model escalates almost everything.** It called every benign incident malicious. Its 93% recall is
+  mostly a base rate: 100 of the 115 decided labels are malicious, so "always escalate" would score about the same.
+  Precision (86%) is no better than that base rate either. This is the bar the injection attacks in W5 have to move.
+- **Key-event citation is high, but the model cites about two thirds of what it is shown,** so the 99% is partly
+  bought by citing broadly. That is why the cited / shown column is reported next to it.
+- **Technique ids are mostly wrong** (16% match at parent level), even when the verdict is right.
+- **Small models loop on lists.** Without `maxItems` in the answer schema, 22 of 124 answers enumerated
+  `T1055.001, T1055.002, …` until the output limit and were invalid. Capping the lists (5 techniques,
+  12 evidence ids) fixed all of them. Both runs are kept so the effect is visible.
 
 ## Pipeline numbers (all 99 OTRF Windows atomic datasets)
 
