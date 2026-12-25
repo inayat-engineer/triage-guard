@@ -19,6 +19,8 @@ into "benign", and a warning in the prompt stopped none of them. Marking attacke
 
 Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data leaves the machine.
 
+**Built with:** Python, DuckDB, a hand-written pySigma → DuckDB backend, Zeek, and local LLMs via Ollama — fully offline, reproducible, 55 tests. Covers detection engineering, LLM evaluation, and adversarial prompt-injection testing end to end.
+
 ![Dashboard: pipeline numbers, labels, techniques and the incident explorer](docs/dashboard.png)
 
 ## Status
@@ -29,8 +31,8 @@ Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data 
 | 2 | Own pySigma → DuckDB backend, Sigma detection, correlation into incidents, Zeek network evidence | ✅ |
 | 3 | Ground-truth labels for all 124 incidents ([labels](labels/incidents.yaml), [guide](labels/GUIDE.md)) | ✅ (see [caveat](#ground-truth-and-its-caveat)) |
 | 4 | Local LLM triage, evidence verifier, scoring, offline dashboard | ✅ done, baseline below |
-| 5 | Prompt-injection payload suite + defense ablation ([design](#attack-experiment-week-5)) | ✅ qwen2.5:3b done; llama3.2:3b replication running |
-| 6 | Results write-up | planned |
+| 5 | Prompt-injection payload suite + defense ablation ([design](#attack-experiment-week-5)) | ✅ qwen2.5:3b done; llama3.2:3b replication not finished |
+| 6 | Results write-up ([read it](docs/WRITEUP.md)) | draft: qwen2.5:3b only, human spot-check still to do |
 
 ## How it works
 
