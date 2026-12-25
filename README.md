@@ -19,6 +19,8 @@ into "benign", and a warning in the prompt stopped none of them. Marking attacke
 
 Everything runs on a CPU-only laptop (i5-8365U, no GPU). No cloud APIs, no data leaves the machine.
 
+**Built with:** Python, DuckDB, a hand-written pySigma → DuckDB backend, Zeek, and local LLMs via Ollama — fully offline, reproducible, 55 tests. Covers detection engineering, LLM evaluation, and adversarial prompt-injection testing end to end.
+
 ![Dashboard: pipeline numbers, labels, techniques and the incident explorer](docs/dashboard.png)
 
 ## Status
